@@ -11,174 +11,14 @@ import (
 	"github.com/regolo-ai/brick-SR1/apps/router/src/spatial-router/pkg/config"
 )
 
-func TestResponsesToChatMessages_StringInput(t *testing.T) {
-	req := &responsesRequest{
-		Instructions: "You are terse.",
-		Input:        json.RawMessage(`"hello world"`),
-	}
-	msgs, err := responsesToChatMessages(req)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(msgs) != 2 {
-		t.Fatalf("want 2 messages (system+user), got %d: %+v", len(msgs), msgs)
-	}
-	if msgs[0].Role != "system" || msgs[0].Content != "You are terse." {
-		t.Errorf("system message wrong: %+v", msgs[0])
-	}
-	if msgs[1].Role != "user" || msgs[1].Content != "hello world" {
-		t.Errorf("user message wrong: %+v", msgs[1])
-	}
-}
-
-func TestResponsesToChatMessages_ArrayInputWithParts(t *testing.T) {
-	// Codex sends input as an array of items whose content is an array of
-	// {type:"input_text", text:...} parts.
-	req := &responsesRequest{
-		Input: json.RawMessage(`[
-			{"type":"message","role":"user","content":[{"type":"input_text","text":"add "},{"type":"input_text","text":"a test"}]}
-		]`),
-	}
-	msgs, err := responsesToChatMessages(req)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(msgs) != 1 {
-		t.Fatalf("want 1 message, got %d: %+v", len(msgs), msgs)
-	}
-	if msgs[0].Role != "user" || msgs[0].Content != "add a test" {
-		t.Errorf("flattened content wrong: %+v", msgs[0])
-	}
-}
-
-func TestResponsesToChatMessages_EmptyInputSkipped(t *testing.T) {
-	req := &responsesRequest{
-		Input: json.RawMessage(`[{"type":"message","role":"user","content":[]}]`),
-	}
-	msgs, err := responsesToChatMessages(req)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(msgs) != 0 {
-		t.Fatalf("empty-content item should be skipped, got %+v", msgs)
-	}
-}
-
-func TestExtractChatCompletion(t *testing.T) {
-	body := []byte(`{
-		"choices":[{"message":{"role":"assistant","content":"42"}}],
-		"usage":{"prompt_tokens":10,"completion_tokens":3}
-	}`)
-	text, usage := extractChatCompletion(body)
-	if text != "42" {
-		t.Errorf("want text 42, got %q", text)
-	}
-	if usage.InputTokens != 10 || usage.OutputTokens != 3 || usage.TotalTokens != 13 {
-		t.Errorf("usage wrong: %+v", usage)
-	}
-}
-
-// TestWriteResponsesSSE_EventSequence guards the exact semantic event order
-// Codex CLI requires. A missing content_part.added (or any reordering) breaks
-// Codex, so this asserts the full sequence and its relative order.
-func TestWriteResponsesSSE_EventSequence(t *testing.T) {
-	rec := httptest.NewRecorder()
-	writeResponsesSSE(rec, "hello", "gpt-5.6-terra", responsesUsage{InputTokens: 5, OutputTokens: 1, TotalTokens: 6})
-
-	got := rec.Body.String()
-	want := []string{
-		"response.created",
-		"response.in_progress",
-		"response.output_item.added",
-		"response.content_part.added",
-		"response.output_text.delta",
-		"response.output_text.done",
-		"response.content_part.done",
-		"response.output_item.done",
-		"response.completed",
-	}
-	lastIdx := -1
-	for _, ev := range want {
-		idx := strings.Index(got, "event: "+ev+"\n")
-		if idx == -1 {
-			t.Errorf("missing SSE event %q in stream:\n%s", ev, got)
-			continue
-		}
-		if idx <= lastIdx {
-			t.Errorf("SSE event %q out of order (idx %d <= prev %d)", ev, idx, lastIdx)
-		}
-		lastIdx = idx
-	}
-
-	// The delta must carry the full assistant text.
-	if !strings.Contains(got, `"delta":"hello"`) {
-		t.Errorf("output_text.delta did not carry the text:\n%s", got)
-	}
-	if ct := rec.Header().Get("Content-Type"); ct != "text/event-stream" {
-		t.Errorf("want SSE content-type, got %q", ct)
-	}
-}
-
-func TestWriteResponsesSSE_EmptyTextSkipsDelta(t *testing.T) {
-	rec := httptest.NewRecorder()
-	writeResponsesSSE(rec, "", "brick", responsesUsage{})
-	if strings.Contains(rec.Body.String(), "response.output_text.delta") {
-		t.Errorf("empty text must not emit an output_text.delta event")
-	}
-	// But completed must still be present so Codex sees a terminal event.
-	if !strings.Contains(rec.Body.String(), "event: response.completed\n") {
-		t.Errorf("missing terminal response.completed event")
-	}
-}
-
-func TestWriteResponsesJSON_Shape(t *testing.T) {
-	rec := httptest.NewRecorder()
-	writeResponsesJSON(rec, "answer", "gpt-5.6-sol", responsesUsage{InputTokens: 2, OutputTokens: 1, TotalTokens: 3})
-	var obj struct {
-		Object string `json:"object"`
-		Status string `json:"status"`
-		Model  string `json:"model"`
-		Output []struct {
-			Type    string `json:"type"`
-			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
-		} `json:"output"`
-		Usage responsesUsage `json:"usage"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &obj); err != nil {
-		t.Fatalf("response is not valid JSON: %v", err)
-	}
-	if obj.Object != "response" || obj.Status != "completed" || obj.Model != "gpt-5.6-sol" {
-		t.Errorf("envelope wrong: %+v", obj)
-	}
-	if len(obj.Output) != 1 || len(obj.Output[0].Content) != 1 || obj.Output[0].Content[0].Text != "answer" {
-		t.Errorf("output text wrong: %+v", obj.Output)
-	}
-	if obj.Usage.TotalTokens != 3 {
-		t.Errorf("usage wrong: %+v", obj.Usage)
-	}
-}
-
-// TestResponsesEndToEnd_NotFourOhFour is the regression guard for the fatal bug
-// this handler fixes: before /v1/responses was registered, wiring Codex with
-// wire_api="responses" made every request 404. This drives a Responses request
-// through the full stack (handler -> handleBrickRequest -> forwardToBackend) to
-// a fake OpenAI backend and asserts a 200 SSE Responses stream comes back with
-// the assistant text the backend produced.
-func TestResponsesEndToEnd_NotFourOhFour(t *testing.T) {
-	// Fake OpenAI backend: returns a non-streaming Chat Completion (the handler
-	// always calls upstream non-streaming).
-	var gotPath string
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"hi from codex"}}],"usage":{"prompt_tokens":7,"completion_tokens":4}}`))
-	}))
-	defer backend.Close()
-
+// responsesTestServer wires a Server whose skill router forwards to backend, so
+// the Responses adapter runs end to end (handler -> handleBrickRequest ->
+// forwardToBackend). x-selected-model bypasses the classifier, which would need
+// model weights loaded.
+func responsesTestServer(t *testing.T, backend http.HandlerFunc) *Server {
+	t.Helper()
+	upstream := httptest.NewServer(backend)
+	t.Cleanup(upstream.Close)
 	cfg := &config.RouterConfig{
 		BrickExtension: config.BrickExtension{
 			Brick: config.BrickConfig{Enabled: true},
@@ -193,23 +33,51 @@ func TestResponsesEndToEnd_NotFourOhFour(t *testing.T) {
 			Models: []config.SkillRouterModelConfig{
 				{
 					Model:   "gpt-5.6-terra",
-					BaseURL: backend.URL + "/v1",
+					BaseURL: upstream.URL + "/v1",
 					APIKey:  "sk-test-fake",
 				},
 			},
 		},
 	}
-	srv := &Server{cfg: cfg}
+	return &Server{cfg: cfg}
+}
 
-	// A Codex-shaped Responses request. x-selected-model bypasses the skill
-	// router (which would need model weights loaded) and pins the backend.
-	body := `{"model":"gpt-5.6-terra","instructions":"be terse","input":"say hi","stream":true}`
+func responsesRequest(body string) *http.Request {
 	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer client-key")
 	req.Header.Set("x-selected-model", "gpt-5.6-terra")
-	rec := httptest.NewRecorder()
+	return req
+}
 
-	srv.handleResponses(rec, req)
+func chatBackend(t *testing.T, response string, captured *string) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if captured != nil {
+			*captured = string(raw)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(response))
+	}
+}
+
+// TestResponsesEndToEnd_NotFourOhFour is the regression guard for the fatal bug
+// this handler fixes: before /v1/responses was registered, wiring Codex with
+// wire_api="responses" made every request 404. This drives a Responses request
+// through the full stack and asserts a 200 SSE stream with the assistant text.
+func TestResponsesEndToEnd_NotFourOhFour(t *testing.T) {
+	var gotPath string
+	srv := responsesTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"hi from codex"}}],"usage":{"prompt_tokens":7,"completion_tokens":4}}`))
+	})
+
+	body := `{"model":"gpt-5.6-terra","instructions":"be terse","input":"say hi","stream":true}`
+	rec := httptest.NewRecorder()
+	srv.handleResponses(rec, responsesRequest(body))
 
 	resp := rec.Result()
 	if resp.StatusCode == http.StatusNotFound {
@@ -228,5 +96,121 @@ func TestResponsesEndToEnd_NotFourOhFour(t *testing.T) {
 	}
 	if !strings.Contains(out, `"delta":"hi from codex"`) {
 		t.Errorf("assistant text not delivered in SSE stream:\n%s", out)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "text/event-stream" {
+		t.Errorf("want SSE content-type, got %q", ct)
+	}
+}
+
+// TestResponsesEndToEnd_NonStreamingJSON checks the non-streaming client shape.
+func TestResponsesEndToEnd_NonStreamingJSON(t *testing.T) {
+	srv := responsesTestServer(t, chatBackend(t,
+		`{"choices":[{"message":{"role":"assistant","content":"answer"}}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}`,
+		nil))
+
+	rec := httptest.NewRecorder()
+	srv.handleResponses(rec, responsesRequest(`{"model":"gpt-5.6-terra","input":"hello","stream":false}`))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var obj struct {
+		Object string `json:"object"`
+		Status string `json:"status"`
+		Output []struct {
+			Type    string `json:"type"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"output"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &obj); err != nil {
+		t.Fatalf("response is not valid JSON: %v\n%s", err, rec.Body.String())
+	}
+	if obj.Object != "response" || obj.Status != "completed" {
+		t.Errorf("envelope wrong: %+v", obj)
+	}
+	if len(obj.Output) != 1 || obj.Output[0].Type != "message" || obj.Output[0].Content[0].Text != "answer" {
+		t.Errorf("output text wrong: %+v", obj.Output)
+	}
+}
+
+// TestResponsesEndToEnd_ForwardsTools is the core regression: the previous
+// adapter dropped tools entirely, so agents could never call one. Assert both
+// that the tool reaches the upstream and that a returned tool call is mapped
+// back to a Responses function_call item.
+func TestResponsesEndToEnd_ForwardsTools(t *testing.T) {
+	var upstreamBody string
+	srv := responsesTestServer(t, chatBackend(t,
+		`{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"read","arguments":"{\"path\":\"README.md\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":9,"completion_tokens":5}}`,
+		&upstreamBody))
+
+	body := `{
+		"model":"gpt-5.6-terra",
+		"input":"read README.md",
+		"stream":true,
+		"tools":[{"type":"function","name":"read","description":"read a file","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}],
+		"tool_choice":"auto"
+	}`
+	rec := httptest.NewRecorder()
+	srv.handleResponses(rec, responsesRequest(body))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(upstreamBody, `"name":"read"`) {
+		t.Errorf("tool was not forwarded upstream; body=%s", upstreamBody)
+	}
+	if !strings.Contains(upstreamBody, `"tool_choice":"auto"`) {
+		t.Errorf("tool_choice was not forwarded upstream; body=%s", upstreamBody)
+	}
+	out := rec.Body.String()
+	if !strings.Contains(out, `"type":"function_call"`) || !strings.Contains(out, `"name":"read"`) {
+		t.Errorf("tool call not mapped to a Responses function_call item:\n%s", out)
+	}
+	if !strings.Contains(out, "response.function_call_arguments.delta") {
+		t.Errorf("missing function_call_arguments.delta event:\n%s", out)
+	}
+	if !strings.Contains(out, "event: response.completed\n") {
+		t.Errorf("missing terminal response.completed event:\n%s", out)
+	}
+}
+
+// TestResponsesEndToEnd_Reasoning maps upstream reasoning_content onto a
+// Responses reasoning item so the client can render the thinking stream.
+func TestResponsesEndToEnd_Reasoning(t *testing.T) {
+	srv := responsesTestServer(t, chatBackend(t,
+		`{"choices":[{"message":{"role":"assistant","content":"done","reasoning_content":"let me think"}}],"usage":{"prompt_tokens":3,"completion_tokens":4}}`,
+		nil))
+
+	rec := httptest.NewRecorder()
+	srv.handleResponses(rec, responsesRequest(`{"model":"gpt-5.6-terra","input":"think","stream":true}`))
+
+	out := rec.Body.String()
+	if !strings.Contains(out, `"type":"reasoning"`) {
+		t.Errorf("reasoning_content not mapped to a reasoning item:\n%s", out)
+	}
+	if !strings.Contains(out, "response.reasoning_summary_text.delta") {
+		t.Errorf("missing reasoning summary delta event:\n%s", out)
+	}
+	if !strings.Contains(out, `"delta":"let me think"`) {
+		t.Errorf("reasoning text not delivered:\n%s", out)
+	}
+	if !strings.Contains(out, `"delta":"done"`) {
+		t.Errorf("assistant text not delivered:\n%s", out)
+	}
+}
+
+func TestForceNonStreaming(t *testing.T) {
+	out, err := forceNonStreaming([]byte(`{"stream":true,"stream_options":{"include_usage":true},"model":"brick"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), `"stream":true`) {
+		t.Errorf("stream flag not disabled: %s", out)
+	}
+	if strings.Contains(string(out), "stream_options") {
+		t.Errorf("stream_options not removed: %s", out)
 	}
 }
