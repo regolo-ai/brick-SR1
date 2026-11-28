@@ -564,6 +564,76 @@ func ForwardChat(w http.ResponseWriter, r *http.Request, client *http.Client, en
 	state.emit(event, map[string]any{"response": state.object(state.status)})
 }
 
+// ResponsesFromChatJSON converts a completed (non-streaming) Chat Completions
+// JSON body into the Responses protocol. It reuses the same item/event mapping
+// as ForwardChat, so text, reasoning and tool calls are represented exactly like
+// the native Codex transport. When stream is true the full semantic SSE sequence
+// is written; otherwise a single Responses JSON object. model overrides the
+// upstream model name reported back to the client when non-empty.
+func ResponsesFromChatJSON(w http.ResponseWriter, adapted *AdaptedChat, chatJSON []byte, model string, stream bool) error {
+	var request struct {
+		Stream bool   `json:"stream"`
+		Model  string `json:"model"`
+	}
+	if adapted != nil && len(adapted.Body) > 0 {
+		_ = json.Unmarshal(adapted.Body, &request)
+	}
+	if model == "" {
+		model = request.Model
+	}
+	if model == "" {
+		model = "brick"
+	}
+	tools := newToolRegistry()
+	if adapted != nil && adapted.Tools != nil {
+		tools = adapted.Tools
+	}
+
+	state := chatEvents{w: w, stream: stream, model: model, tools: tools, calls: map[int]*pendingCall{}, status: "in_progress", reasoningIndex: -1}
+	var value map[string]any
+	if err := json.Unmarshal(chatJSON, &value); err != nil {
+		return fmt.Errorf("invalid Chat response: %w", err)
+	}
+	if stream {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		state.emit("response.created", map[string]any{"response": state.object("in_progress")})
+	}
+	fail := func(err error) error {
+		if stream {
+			state.emit("response.failed", map[string]any{"response": map[string]any{
+				"status": "failed",
+				"error":  map[string]any{"code": "provider_response_error", "message": err.Error()},
+			}})
+			return nil
+		}
+		return err
+	}
+	if err := state.consume(value, false); err != nil {
+		return fail(err)
+	}
+	if err := state.finishCalls(); err != nil {
+		return fail(err)
+	}
+	// A non-streaming Chat body is complete by definition. Some gateways omit
+	// finish_reason; treat that as a normal completion rather than a failure.
+	if state.status == "in_progress" {
+		state.status = "completed"
+	}
+	state.finishItems()
+	if stream {
+		event := "response.completed"
+		if state.status == "incomplete" {
+			event = "response.incomplete"
+		}
+		state.emit(event, map[string]any{"response": state.object(state.status)})
+		return nil
+	}
+	w.Header().Set("Content-Type", "application/json")
+	return json.NewEncoder(w).Encode(state.object(state.status))
+}
+
 type pendingCall struct {
 	id, name, arguments    string
 	itemIndex, emittedArgs int
@@ -624,10 +694,16 @@ func (s *chatEvents) consume(value map[string]any, stream bool) error {
 	s.ensureResponseID(upstreamID)
 	if usage, ok := value["usage"].(map[string]any); ok {
 		detailsOut := map[string]any{"cached_tokens": float64(0)}
+		reasoningOut := float64(0)
 		if details, ok := usage["prompt_tokens_details"].(map[string]any); ok && details["cached_tokens"] != nil {
 			detailsOut["cached_tokens"] = details["cached_tokens"]
 		}
-		s.usage = map[string]any{"input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"], "total_tokens": usage["total_tokens"], "input_tokens_details": detailsOut, "output_tokens_details": map[string]any{"reasoning_tokens": float64(0)}}
+		if details, ok := usage["completion_tokens_details"].(map[string]any); ok && details["reasoning_tokens"] != nil {
+			if value, ok := details["reasoning_tokens"].(float64); ok {
+				reasoningOut = value
+			}
+		}
+		s.usage = map[string]any{"input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"], "total_tokens": usage["total_tokens"], "input_tokens_details": detailsOut, "output_tokens_details": map[string]any{"reasoning_tokens": reasoningOut}}
 	}
 	choices, _ := value["choices"].([]any)
 	if len(choices) > 1 {
@@ -730,6 +806,7 @@ func (s *chatEvents) consumeText(delta string) {
 	item["content"] = []any{map[string]any{"type": "output_text", "text": s.text, "annotations": []any{}}}
 	s.emit("response.output_text.delta", map[string]any{"item_id": item["id"], "output_index": index, "content_index": 0, "delta": delta})
 }
+
 // consumeReasoning maps upstream reasoning deltas onto the Responses protocol
 // as a reasoning item with a summary part. Reasoning models think for minutes
 // before any content delta: without these events the client-side stream
