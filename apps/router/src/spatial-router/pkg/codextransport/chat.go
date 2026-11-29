@@ -731,7 +731,17 @@ func (s *chatEvents) consume(value map[string]any, stream bool) error {
 		}
 		message, _ := choice[field].(map[string]any)
 		for key, fieldValue := range message {
-			if fieldValue != nil && key != "role" && key != "content" && key != "tool_calls" && key != "refusal" && key != "reasoning_content" && key != "reasoning" {
+			if fieldValue == nil {
+				continue
+			}
+			switch key {
+			case "role", "content", "tool_calls", "refusal", "reasoning_content", "reasoning",
+				// OpenAI-compatible extensions the adapter either represents or safely
+				// drops. `reasoning_details` carries a provider's reasoning summary (see
+				// reasoningDetailsText); `annotations` decorate output text and are not
+				// surfaced by the Responses adapter.
+				"reasoning_details", "annotations":
+			default:
 				return fmt.Errorf("unsupported Chat output field %q", key)
 			}
 		}
@@ -743,6 +753,11 @@ func (s *chatEvents) consume(value map[string]any, stream bool) error {
 		}
 		if reasoning, ok := message["reasoning_content"].(string); ok && reasoning != "" {
 			s.consumeReasoning(reasoning)
+		}
+		if details, ok := message["reasoning_details"].([]any); ok {
+			if reasoning := reasoningDetailsText(details); reasoning != "" {
+				s.consumeReasoning(reasoning)
+			}
 		}
 		toolCalls, _ := message["tool_calls"].([]any)
 		for position, rawCall := range toolCalls {
@@ -825,6 +840,27 @@ func (s *chatEvents) consumeReasoning(delta string) {
 	item := s.items[s.reasoningIndex]
 	item["summary"] = []any{map[string]any{"type": "summary_text", "text": s.reasoning}}
 	s.emit("response.reasoning_summary_text.delta", map[string]any{"item_id": item["id"], "output_index": s.reasoningIndex, "summary_index": 0, "delta": delta})
+}
+
+// reasoningDetailsText extracts the readable reasoning summary from an
+// OpenAI-compatible `reasoning_details` array. Providers that only attach
+// encrypted/opaque reasoning data (for example Regolo's
+// `format: "nested-reasoning-summary"`) have no text to surface, so those
+// entries are ignored rather than failing the whole response.
+func reasoningDetailsText(details []any) string {
+	var builder strings.Builder
+	for _, raw := range details {
+		detail, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, key := range []string{"text", "summary"} {
+			if text, ok := detail[key].(string); ok && text != "" {
+				builder.WriteString(text)
+			}
+		}
+	}
+	return builder.String()
 }
 
 func (s *chatEvents) materializeCall(index int, pending *pendingCall) error {
