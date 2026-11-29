@@ -363,25 +363,21 @@ func (s *Server) getBrickRouter(cfg *config.RouterConfig) (brickModelRouter, err
 	return router, nil
 }
 
+// extractOpenAIRoutingText selects the text handed to SystemOne. By default
+// only the latest user message is classified: concatenating every user turn
+// lets earlier context drown the current ask, so long or compacted sessions
+// pin to whichever model fits the bulk of the transcript (the classifier emits
+// an averaged vector, not a reading of the final request). The opt-in
+// brick.context_window setting widens this to the last K turns on purpose.
 func extractOpenAIRoutingText(body []byte, cfg *config.RouterConfig) string {
 	if cfg != nil && cfg.Brick.ContextWindow.Enabled {
 		return extractOpenAIContextText(body, cfg.Brick.EffectiveContextWindowK())
 	}
-	return extractOpenAIText(body)
+	return extractOpenAILastUserText(body)
 }
 
-func extractOpenAIText(body []byte) string {
-	var raw struct {
-		Messages []interface{} `json:"messages"`
-	}
-	if err := json.Unmarshal(body, &raw); err != nil {
-		return ""
-	}
-	return multimodal.ExtractText(raw.Messages)
-}
-
-// extractOpenAILastUserText returns only the latest user message for strict
-// keyword rules; system prompts and earlier turns never force a model.
+// extractOpenAILastUserText returns only the latest user message; system
+// prompts and earlier turns never force a model.
 func extractOpenAILastUserText(body []byte) string {
 	var raw struct {
 		Messages []interface{} `json:"messages"`

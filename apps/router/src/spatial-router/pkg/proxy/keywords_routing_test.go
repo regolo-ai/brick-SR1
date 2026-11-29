@@ -57,6 +57,30 @@ func TestLastUserMessageExtractionPerProtocol(t *testing.T) {
 	}
 }
 
+// Without context_window, routing classifies only the latest user message.
+// Concatenating every user turn lets earlier context dominate the averaged
+// classifier vector and pins long sessions to one model.
+func TestOpenAIRoutingTextDefaultsToLatestUserMessage(t *testing.T) {
+	body := []byte(`{"messages":[
+		{"role":"system","content":"you are a coding agent"},
+		{"role":"user","content":"read main.go and fix the nil deref"},
+		{"role":"assistant","content":"patched the file"},
+		{"role":"user","content":"write a haiku about the sea"}
+	]}`)
+	if got := extractOpenAIRoutingText(body, &config.RouterConfig{}); got != "write a haiku about the sea" {
+		t.Fatalf("default routing text = %q, want only the latest user message", got)
+	}
+
+	// Opt-in context window widens the input to the trailing turns on purpose.
+	cfg := &config.RouterConfig{}
+	cfg.Brick.ContextWindow.Enabled = true
+	cfg.Brick.ContextWindow.K = 8
+	got := extractOpenAIRoutingText(body, cfg)
+	if !strings.Contains(got, "read main.go") || !strings.Contains(got, "write a haiku") {
+		t.Fatalf("context-window routing text = %q, want earlier turns included", got)
+	}
+}
+
 type keywordTestRouter struct {
 	result      *brickrouting.Result
 	err         error
