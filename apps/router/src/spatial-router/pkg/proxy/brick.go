@@ -207,6 +207,7 @@ func (s *Server) handleBrickRequest(w http.ResponseWriter, r *http.Request) {
 		} else {
 			forwardBody = rewriteModelInBody(preprocessResult.RewrittenBody, preprocessResult.DirectModel)
 		}
+		forwardBody = normalizeOpenAIAssistantContent(forwardBody)
 
 		key, keyErr := cfg.ResolveUpstreamAPIKey(preprocessResult.DirectModel, apiKey)
 		if keyErr != nil {
@@ -503,7 +504,7 @@ func (s *Server) buildForwardResultForModel(body []byte, cfg *config.RouterConfi
 	if _, endpointName, found, err := cfg.SelectBestEndpointWithDetailsForModel(modelName); err == nil && found {
 		externalModel = cfg.ResolveExternalModelID(modelName, endpointName)
 	}
-	forwardBody := rewriteModelInBody(body, externalModel)
+	forwardBody := normalizeOpenAIAssistantContent(rewriteModelInBody(body, externalModel))
 	modelCfg := findSkillRouterModel(cfg, modelName)
 	if modelCfg != nil && modelCfg.BaseURL != "" {
 		mergedBody := mergeCustomParamsIntoBody(forwardBody, modelCfg.CustomParams)
