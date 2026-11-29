@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -238,6 +240,65 @@ func TestForwardToBackend_ForwardsOpenCodeSessionHeaders(t *testing.T) {
 		if seen[header] != want {
 			t.Errorf("upstream %s = %q, want %q (session headers must reach OpenCode Go)", header, seen[header], want)
 		}
+	}
+}
+
+// TestForwardToBackend_DecompressesProxiedResponse guards the client-facing
+// encoding: the client's Accept-Encoding must not be forwarded verbatim. If it
+// is, Go's transport stops transparently decompressing and the raw gzip body is
+// relayed, which the client rejects with "invalid character '\x1f'".
+func TestForwardToBackend_DecompressesProxiedResponse(t *testing.T) {
+	plain := `{"choices":[{"message":{"role":"assistant","content":"hi"}}]}`
+	var gzipped bytes.Buffer
+	zw := gzip.NewWriter(&gzipped)
+	if _, err := zw.Write([]byte(plain)); err != nil {
+		t.Fatalf("gzip: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// Emulate an upstream (for example OpenCode Go) that gzips its reply
+		// whenever the caller advertises gzip support.
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(gzipped.Bytes())
+			return
+		}
+		_, _ = w.Write([]byte(plain))
+	}))
+	defer fake.Close()
+
+	srv := &Server{}
+	result := &RoutingResult{
+		ForwardBody:     []byte(`{"model":"iceman","messages":[{"role":"user","content":"hi"}]}`),
+		ForwardEndpoint: fake.URL,
+		ForwardPath:     "/v1/chat/completions",
+		ForwardHeaders:  map[string]string{"Authorization": "Bearer test"},
+		Model:           "iceman",
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{}`))
+	req.Header.Set("Accept-Encoding", "gzip")
+	w := httptest.NewRecorder()
+
+	srv.forwardToBackend(w, req, result)
+	res := w.Result()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", res.StatusCode)
+	}
+	if enc := res.Header.Get("Content-Encoding"); enc != "" {
+		t.Errorf("client response Content-Encoding = %q, want empty (body must be plain)", enc)
+	}
+	body, _ := io.ReadAll(res.Body)
+	var parsed map[string]interface{}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		head := body
+		if len(head) > 8 {
+			head = head[:8]
+		}
+		t.Fatalf("client body is not plain JSON: %v (first bytes %q)", err, head)
 	}
 }
 

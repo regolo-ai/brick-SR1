@@ -180,14 +180,19 @@ func (s *Server) forwardToBackend(w http.ResponseWriter, clientReq *http.Request
 		logging.Warnf("Forwarding WITHOUT auth header — upstream will likely reject")
 	}
 
-	// Copy safe headers from the original client request. The OpenCode Go
-	// gateway requires the client's session identifiers: it answers
-	// "MissingSessionID" and refuses the request when x-opencode-session (and
-	// the affinity id) are absent, so a proxied opencode-go call fails even
-	// when the credential is correct. Pass the OpenCode session headers
-	// through unchanged; they identify a conversation, not a credential.
+	// Copy safe headers from the original client request. Accept-Encoding is
+	// deliberately NOT forwarded: when the request carries an explicit
+	// Accept-Encoding, Go's transport stops transparently decompressing, and the
+	// raw gzip body would then be relayed to the client, which fails to parse it
+	// ("invalid character '\x1f'"). Letting the transport negotiate keeps the
+	// proxied response plain. The OpenCode Go gateway also requires the client's
+	// session identifiers: it answers "MissingSessionID" and refuses the request
+	// when x-opencode-session (and the affinity id) are absent, so a proxied
+	// opencode-go call fails even when the credential is correct. Pass the
+	// OpenCode session headers through unchanged; they identify a conversation,
+	// not a credential.
 	for _, safeHeader := range []string{
-		"Accept", "Accept-Encoding", "User-Agent",
+		"Accept", "User-Agent",
 		"X-Opencode-Session", "X-Opencode-Session-Id", "X-Opencode-Parent-Session-Id",
 		"X-Opencode-Project", "X-Opencode-Client",
 		"X-Session-Affinity", "X-Session-Id", "X-Parent-Session-Id",
