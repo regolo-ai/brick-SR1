@@ -19,14 +19,16 @@ export const SKILL_MODEL_ALIASES: Record<string, string> = {
   'gpt-6-luna': 'gpt-5.6-luna',
   'gpt-6.2-sol': 'gpt-6.1-sol',
   'gpt-6.2-astra': 'gpt-6-astra',
-  // The same DeepSeek checkpoint is served under transport-specific ids (the
-  // free tier and the opencode-go gateway). They share the upstream weights, so
-  // map them to the canonical calibrated row. `hungerg-free`,
+  // The opencode-upstream free tier and the opencode-go gateway both serve the
+  // fixed 2026-10-17 DeepSeek snapshot ("DeepSeek V4.1 Flash 1017"), which is a
+  // different checkpoint from the plain `deepseek-v4.1-flash` row that Regolo
+  // serves (the 2026-09-10 build). Map the transport ids to the measured 1017
+  // row so they are not scored with the plain model's card. `hungerg-free`,
   // `iceman-contributor-free` and `hy4-flash-free` have no measured row at all
   // and are intentionally absent: the CLI deactivates them with a warning
   // rather than routing on a fabricated vector.
-  'deepseek-v4.1-flash-free': 'deepseek-v4.1-flash',
-  'opencode-go/deepseek-v4.1-flash': 'deepseek-v4.1-flash',
+  'deepseek-v4.1-flash-free': 'deepseek-v4.1-flash-1017',
+  'opencode-go/deepseek-v4.1-flash': 'deepseek-v4.1-flash-1017',
 };
 
 export function skillModelCandidates(model: string): string[] {
