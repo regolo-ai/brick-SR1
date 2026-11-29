@@ -221,3 +221,38 @@ func TestChatStreamsReasoningDeltas(t *testing.T) {
 		t.Fatalf("reasoning summary text %q", text)
 	}
 }
+
+// Regolo-style gateways attach a provider-specific `reasoning_details` array to
+// the Chat message. Opaque (encrypted) details carry no readable text and must
+// not fail the whole response.
+func TestResponsesToleratesOpaqueReasoningDetails(t *testing.T) {
+	chat := `{"id":"chat1","choices":[{"message":{"role":"assistant","content":"hello","reasoning_details":[{"type":"reasoning.encrypted","format":"nested-reasoning-summary","data":"gAAAAA"}]},"finish_reason":"stop"}]}`
+	adapted, err := PrepareChat([]byte(`{"model":"m","input":"x"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	if err := ResponsesFromChatJSON(rec, adapted, []byte(chat), "m", false); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"text":"hello"`) {
+		t.Fatalf("unexpected response: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// A readable reasoning_details entry is surfaced as a reasoning summary part.
+func TestResponsesSurfacesReadableReasoningDetails(t *testing.T) {
+	chat := `{"id":"chat1","choices":[{"message":{"role":"assistant","content":"hi","reasoning_details":[{"type":"reasoning.text","text":"step by step"}]},"finish_reason":"stop"}]}`
+	adapted, err := PrepareChat([]byte(`{"model":"m","input":"x"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	if err := ResponsesFromChatJSON(rec, adapted, []byte(chat), "m", false); err != nil {
+		t.Fatal(err)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"type":"reasoning"`) || !strings.Contains(body, "step by step") {
+		t.Fatalf("reasoning details not surfaced: %s", body)
+	}
+}
