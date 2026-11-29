@@ -38,6 +38,19 @@ describe('provider context parsing', () => {
     expect(parseRegoloModel(payload, 'qwen')).toEqual({ maxOutputTokens: 10_000, maxInputTokens: 123_456 });
   });
 
+  it('treats Regolo max_tokens as an output cap, not a context ceiling', () => {
+    // Real /v1/model/info shape: max_input_tokens (context) is far larger than
+    // max_tokens (per-request completion cap). The smaller value must not fail
+    // context discovery.
+    const payload = { data: [{ model_name: 'deepseek-v4.1-flash', model_info: { max_input_tokens: 750_000, max_tokens: 8_192, max_output_tokens: 96_000 } }] };
+    expect(parseRegoloModel(payload, 'deepseek-v4.1-flash')).toEqual({ maxOutputTokens: 96_000, maxInputTokens: 750_000 });
+  });
+
+  it('falls back to max_tokens as the output limit when max_output_tokens is absent', () => {
+    const payload = { data: [{ model_name: 'qwen', model_info: { max_input_tokens: 200_000, max_tokens: 8_192 } }] };
+    expect(parseRegoloModel(payload, 'qwen')).toEqual({ maxOutputTokens: 8_192, maxInputTokens: 200_000 });
+  });
+
   it('applies the Codex effective percentage exactly once', () => {
     const payload = { models: [{ slug: 'gpt-x', context_window: 200_000, effective_context_window_percent: 95 }] };
     expect(parseCodexModel(payload, 'gpt-x')).toEqual({ totalTokens: 200_000, maxInputTokens: 190_000 });

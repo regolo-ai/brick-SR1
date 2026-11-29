@@ -114,7 +114,7 @@ describe('syncSkillCards', () => {
     expect(saved.default_model).toBe('alpha');
   });
 
-  it('resolves the transport-specific deepseek ids through the alias', async () => {
+  it('resolves the transport-specific deepseek ids to the 1017 row through the alias', async () => {
     const path = join(home, 'profiles', 'codex', 'config.yaml');
     const cfg = config();
     cfg.model_config = { 'deepseek-v4.1-flash-free': { preferred_endpoints: ['local'] } };
@@ -122,7 +122,7 @@ describe('syncSkillCards', () => {
     cfg.skill_router.active_models = ['deepseek-v4.1-flash-free'];
     cfg.default_model = 'deepseek-v4.1-flash-free';
     await writeFile(path, yaml.dump(cfg));
-    const csv = `${HEADER}\ndeepseek-v4.1-flash,0.74,0.59,0.57,0.58,0.56,0.55\n`;
+    const csv = `${HEADER}\ndeepseek-v4.1-flash,0.74,0.59,0.57,0.58,0.56,0.55\ndeepseek-v4.1-flash-1017,0.77,0.68,0.65,0.65,0.68,0.64\n`;
     await syncSkillCards('codex', {
       refresh: true,
       cacheDir: join(home, 'cache', 'alias'),
@@ -130,8 +130,9 @@ describe('syncSkillCards', () => {
     });
 
     const saved = yaml.load(await readFile(path, 'utf8')) as any;
+    // The transport ids serve the 1017 checkpoint, not the plain Regolo build.
     expect(saved.skill_router.models.find((entry: any) => entry.model === 'deepseek-v4.1-flash-free').skill_vector)
-      .toEqual([0.74, 0.59, 0.57, 0.58, 0.56, 0.55]);
+      .toEqual([0.77, 0.68, 0.65, 0.65, 0.68, 0.64]);
     expect(saved.skill_router.active_models).toEqual(['deepseek-v4.1-flash-free']);
   });
 });

@@ -130,14 +130,19 @@ function regoloItems(payload: any): unknown[] {
   throw new Error('Regolo response must contain a data array');
 }
 
-export function parseRegoloModel(payload: unknown, id: string): { totalTokens?: number; maxOutputTokens?: number; maxInputTokens: number } {
+export function parseRegoloModel(payload: unknown, id: string): { maxOutputTokens?: number; maxInputTokens: number } {
   const item = uniqueRecord(regoloItems(payload), id, (entry) => entry?.model_name ?? entry?.model_group ?? entry?.id, 'Regolo');
   const info = item?.model_info && typeof item.model_info === 'object' ? item.model_info : item;
   const input = positiveInteger(info.max_input_tokens, 'model_info.max_input_tokens');
-  const total = info.max_tokens == null ? undefined : positiveInteger(info.max_tokens, 'model_info.max_tokens');
-  const output = info.max_output_tokens == null ? undefined : positiveInteger(info.max_output_tokens, 'model_info.max_output_tokens');
-  if (total != null && input > total) throw new Error(`max_input_tokens exceeds max_tokens for '${id}'`);
-  return { ...(total == null ? {} : { totalTokens: total }), ...(output == null ? {} : { maxOutputTokens: output }), maxInputTokens: input };
+  // Regolo (LiteLLM) reports max_tokens as the per-request completion cap, not
+  // the context window: a model can legitimately advertise max_tokens=8192 with
+  // max_input_tokens=750000. It therefore never bounds max_input_tokens, so a
+  // smaller max_tokens must not be rejected. Prefer an explicit
+  // max_output_tokens, otherwise fall back to max_tokens as the output limit.
+  const output = info.max_output_tokens != null
+    ? positiveInteger(info.max_output_tokens, 'model_info.max_output_tokens')
+    : (info.max_tokens == null ? undefined : positiveInteger(info.max_tokens, 'model_info.max_tokens'));
+  return { ...(output == null ? {} : { maxOutputTokens: output }), maxInputTokens: input };
 }
 
 export function parseCodexModel(payload: unknown, id: string): { totalTokens: number; maxInputTokens: number } {
