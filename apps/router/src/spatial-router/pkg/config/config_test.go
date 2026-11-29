@@ -493,6 +493,39 @@ default_model: "my-alias"
 				}}
 				Expect(cfg.ResolveExternalModelID("glm5.2-beta", "regolo")).To(Equal("glm5.2"))
 			})
+
+			It("translates a namespaced identity via upstream_model", func() {
+				cfg := &RouterConfig{BackendModels: BackendModels{
+					ModelConfig: map[string]ModelParams{
+						"opencode-go/hy4-flash-free": {
+							PreferredEndpoints: []string{"opencode-go"},
+							UpstreamModel:      "hy4-flash-free",
+						},
+					},
+					ProviderProfiles: map[string]ProviderProfile{
+						"opencode-go": {Type: "openai_compatible", BaseURL: "https://opencode.ai/inference/go/openai/v1"},
+					},
+					ProviderEndpoints: []ProviderEndpoint{{Name: "opencode-go", ProviderProfileName: "opencode-go"}},
+				}}
+				Expect(cfg.ResolveExternalModelID("opencode-go/hy4-flash-free", "opencode-go")).To(Equal("hy4-flash-free"))
+			})
+
+			It("prefers an endpoint-specific external_model_ids over upstream_model", func() {
+				cfg := &RouterConfig{BackendModels: BackendModels{
+					ModelConfig: map[string]ModelParams{
+						"my-alias": {
+							PreferredEndpoints: []string{"openai_compatible-ep"},
+							UpstreamModel:      "fallback-id",
+							ExternalModelIDs:   map[string]string{"openai_compatible": "Qwen/Qwen2.5-14B-Instruct"},
+						},
+					},
+					ProviderProfiles: map[string]ProviderProfile{
+						"p": {Type: "openai_compatible", BaseURL: "https://example.test/v1"},
+					},
+					ProviderEndpoints: []ProviderEndpoint{{Name: "openai_compatible-ep", ProviderProfileName: "p"}},
+				}}
+				Expect(cfg.ResolveExternalModelID("my-alias", "openai_compatible-ep")).To(Equal("Qwen/Qwen2.5-14B-Instruct"))
+			})
 		})
 
 		Describe("OpenAI-compatible Endpoint Address Validation", func() {

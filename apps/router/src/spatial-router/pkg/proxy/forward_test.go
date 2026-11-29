@@ -186,6 +186,61 @@ func TestForwardToBackend_RecordsStreamingUsage(t *testing.T) {
 	}
 }
 
+// TestForwardToBackend_ForwardsOpenCodeSessionHeaders guards the OpenCode Go
+// proxy path: the gateway answers "MissingSessionID" and refuses a request
+// unless the client's session headers reach it, so forwardToBackend must pass
+// x-opencode-session (and the affinity/session ids) through from the original
+// client request rather than dropping them on the floor.
+func TestForwardToBackend_ForwardsOpenCodeSessionHeaders(t *testing.T) {
+	type cap struct{ header, value string }
+	got := make(chan cap, 8)
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, h := range []string{"X-Opencode-Session", "X-Opencode-Session-Id", "X-Session-Affinity"} {
+			if v := r.Header.Get(h); v != "" {
+				got <- cap{h, v}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"hi"}}]}`))
+	}))
+	defer fake.Close()
+
+	srv := &Server{}
+	result := &RoutingResult{
+		ForwardBody:     []byte(`{"model":"hy4-flash-free","messages":[{"role":"user","content":"hi"}]}`),
+		ForwardEndpoint: fake.URL,
+		ForwardPath:     "/v1/chat/completions",
+		ForwardHeaders:  map[string]string{"Authorization": "Bearer test"},
+		Model:           "hy4-flash-free",
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{}`))
+	req.Header.Set("x-opencode-session", "ses_abc123")
+	req.Header.Set("x-opencode-session-id", "ses_abc123")
+	req.Header.Set("x-session-affinity", "abc123")
+	w := httptest.NewRecorder()
+
+	srv.forwardToBackend(w, req, result)
+	if w.Result().StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Result().StatusCode)
+	}
+
+	seen := map[string]string{}
+	close(got)
+	for c := range got {
+		seen[c.header] = c.value
+	}
+	for header, want := range map[string]string{
+		"X-Opencode-Session":    "ses_abc123",
+		"X-Opencode-Session-Id": "ses_abc123",
+		"X-Session-Affinity":    "abc123",
+	} {
+		if seen[header] != want {
+			t.Errorf("upstream %s = %q, want %q (session headers must reach OpenCode Go)", header, seen[header], want)
+		}
+	}
+}
+
 func TestSplitOpenAIUsageClampsInconsistentCounters(t *testing.T) {
 	u := openAIUsage{PromptTokens: 10, CompletionTokens: -2}
 	u.PromptTokensDetails.CachedTokens = 99

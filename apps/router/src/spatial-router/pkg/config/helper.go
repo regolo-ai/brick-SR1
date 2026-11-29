@@ -85,6 +85,15 @@ func (c *RouterConfig) ResolveExternalModelID(modelName string, endpointName str
 		}
 	}
 
+	// A namespaced internal identity (for example "opencode-go/hy4-flash-free",
+	// kept distinct from a same-named model on another provider) is not a valid
+	// upstream id: OpenCode Go rejects it with "isn't included in OpenCode Go".
+	// When the profile records the provider's real id in upstream_model, send
+	// that and keep the namespaced name for routing/economics attribution.
+	if modelConfig.UpstreamModel != "" {
+		return modelConfig.UpstreamModel
+	}
+
 	// Regolo retired the public glm5.2-beta identifier in favour of glm5.2.
 	// Keep profiles created while the beta identifier was advertised working:
 	// their internal routing/economics identity remains stable, while only the
