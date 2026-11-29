@@ -34,6 +34,18 @@ export function parseSkillTableCsv(input: string): Map<string, SkillTableRecord>
 
 export const SYSTEMONE_CAPABILITIES = ['instruction_following', 'coding', 'math_reasoning', 'world_knowledge', 'planning_agentic', 'creative_synthesis'] as const;
 
+/**
+ * The all-0.5 vector a picker or an uncalibrated source emits when a model has
+ * no measured coordinates. It is not a capability estimate, so it must never
+ * be treated as one: two such vectors give the router identical distances and
+ * every call ties on pool order. Consumers use this to detect (and refuse)
+ * placeholders instead of routing on them.
+ */
+export function isNeutralSkillVector(vector: readonly number[] | undefined | null): boolean {
+  if (!Array.isArray(vector) || vector.length === 0) return false;
+  return vector.every((value) => Math.abs(value - 0.5) < 1e-9);
+}
+
 /** Published CSV columns retain their historical order; profiles declare their own order. */
 export function skillVectorInOrder(record: SkillTableRecord, capabilities: readonly string[]): number[] {
   if (capabilities.length !== 6 || new Set(capabilities).size !== 6) throw new Error('Invalid SystemOne dimensions');

@@ -12,7 +12,7 @@ import { paths,profileExists,updateState } from '../config/paths.js';
 import { ensureDefaultOpencodeProfile } from './opencode-profile.js';
 import { loadSkillTable, InvalidRemoteSkillTableError, type SkillResolveOptions } from '../skills/resolver.js';
 import { resolveSkillRecord } from '../skills/aliases.js';
-import { skillVectorInOrder } from '../skills/table.js';
+import { skillVectorInOrder, isNeutralSkillVector } from '../skills/table.js';
 import { missingCatalogModels, readCodexCatalogForSetup } from '../codex/catalog.js';
 import { startPricingWatcher } from '../economy/watch.js';
 import { ok,warn } from '../ui/banners.js';
@@ -124,13 +124,19 @@ export async function syncSkillCards(profile: string, options: SkillResolveOptio
   const previous = new Map<string, any>((raw.skill_router.models ?? []).map((entry: any) => [entry.model, entry]));
   const models: any[] = [];
   const missing: string[] = [];
+  const placeholders: string[] = [];
   for (const id of Object.keys(raw.model_config)) {
     const card = resolveSkillRecord(table, id);
     if (!card) {
-      // Never drop a pool model because the published table omits it: keep the
-      // last known vector (the router can still route) and report it.
+      // Never drop a pool model because the published table omits it, but do
+      // not silently route on a neutral placeholder: record it so it can be
+      // deactivated below.
       const old = previous.get(id);
-      if (old) { models.push({ ...old, model: id }); missing.push(id); }
+      if (old) {
+        models.push({ ...old, model: id });
+        missing.push(id);
+        if (isNeutralSkillVector(old.skill_vector)) placeholders.push(id);
+      }
       continue;
     }
     const old = previous.get(id) ?? {};
@@ -147,9 +153,20 @@ export async function syncSkillCards(profile: string, options: SkillResolveOptio
   }
   const valid = new Set(models.map((entry) => entry.model));
   const requested = Array.isArray(raw.skill_router.active_models) ? raw.skill_router.active_models : [...previous.keys()];
+  const eligible = requested.filter((id: string) => valid.has(id));
+  // Keep placeholders out of the active pool so routing cannot tie on them.
+  // If that would empty the pool, keep it (an empty active_models makes the
+  // router treat every configured model as a candidate, which is worse) and
+  // say routing will follow pool order.
+  const active = placeholders.length ? eligible.filter((id: string) => !placeholders.includes(id)) : eligible;
+  if (placeholders.length && active.length === 0) {
+    warn(`every active model (${placeholders.join(', ')}) has an uncalibrated neutral skill vector and no published row; keeping the pool but routing will follow pool order until a row is published`);
+  } else if (placeholders.length) {
+    warn(`deactivated ${placeholders.join(', ')}: no published skill row, kept a neutral placeholder that would make every call tie on pool order`);
+  }
   raw.skill_router.models = models;
-  raw.skill_router.active_models = requested.filter((id: string) => valid.has(id));
-  if (!valid.has(raw.default_model)) raw.default_model = raw.skill_router.active_models[0] ?? '';
+  raw.skill_router.active_models = active;
+  if (!valid.has(raw.default_model) || placeholders.includes(raw.default_model)) raw.default_model = active[0] ?? '';
   await atomicWrite(pp.config, yaml.dump(raw, { lineWidth: 120, noRefs: true, sortKeys: false }), 0o600);
   if (missing.length) warn(`published skill table does not list ${missing.join(', ')}; their previous vectors were kept`);
   ok(`skill table synchronized for profile '${profile}'`);

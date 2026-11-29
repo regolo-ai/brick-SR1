@@ -90,4 +90,48 @@ describe('syncSkillCards', () => {
     });
     expect(await readFile(path, 'utf8')).toBe(before);
   });
+
+  it('deactivates a pool model whose absent row left a neutral placeholder', async () => {
+    const path = join(home, 'profiles', 'codex', 'config.yaml');
+    const cfg = config();
+    cfg.skill_router.models = [
+      { model: 'alpha', skill_vector: [0.9, 0.8, 0.7, 0.6, 0.5, 0.4] },
+      { model: 'beta', skill_vector: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5] },
+    ];
+    cfg.skill_router.active_models = ['alpha', 'beta'];
+    cfg.default_model = 'beta';
+    await writeFile(path, yaml.dump(cfg));
+    const csv = `${HEADER}\nalpha,0.9,0.8,0.7,0.6,0.5,0.4\n`;
+    await syncSkillCards('codex', {
+      refresh: true,
+      cacheDir: join(home, 'cache', 'placeholder'),
+      fetchImpl: async () => new Response(csv),
+    });
+
+    const saved = yaml.load(await readFile(path, 'utf8')) as any;
+    // beta has no row and kept an all-neutral vector: it must not stay active.
+    expect(saved.skill_router.active_models).toEqual(['alpha']);
+    expect(saved.default_model).toBe('alpha');
+  });
+
+  it('resolves the transport-specific deepseek ids through the alias', async () => {
+    const path = join(home, 'profiles', 'codex', 'config.yaml');
+    const cfg = config();
+    cfg.model_config = { 'deepseek-v4.1-flash-free': { preferred_endpoints: ['local'] } };
+    cfg.skill_router.models = [{ model: 'deepseek-v4.1-flash-free', skill_vector: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5] }];
+    cfg.skill_router.active_models = ['deepseek-v4.1-flash-free'];
+    cfg.default_model = 'deepseek-v4.1-flash-free';
+    await writeFile(path, yaml.dump(cfg));
+    const csv = `${HEADER}\ndeepseek-v4.1-flash,0.74,0.59,0.57,0.58,0.56,0.55\n`;
+    await syncSkillCards('codex', {
+      refresh: true,
+      cacheDir: join(home, 'cache', 'alias'),
+      fetchImpl: async () => new Response(csv),
+    });
+
+    const saved = yaml.load(await readFile(path, 'utf8')) as any;
+    expect(saved.skill_router.models.find((entry: any) => entry.model === 'deepseek-v4.1-flash-free').skill_vector)
+      .toEqual([0.74, 0.59, 0.57, 0.58, 0.56, 0.55]);
+    expect(saved.skill_router.active_models).toEqual(['deepseek-v4.1-flash-free']);
+  });
 });

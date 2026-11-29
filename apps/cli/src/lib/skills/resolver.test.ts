@@ -39,6 +39,27 @@ describe('CSV skill-card resolver', () => {
     expect(cards.get('glm5.2')?.model).toBe('glm-5.2');
   });
 
+  it('resolves the OpenCode deepseek transport ids through the alias', async () => {
+    const csv = [
+      'model,coding,creative_synthesis,instruction_following,math_reasoning,planning_agentic,world_knowledge',
+      'deepseek-v4.1-flash,0.74,0.59,0.57,0.58,0.56,0.55',
+    ].join('\n');
+    const cards = await resolveSkillCards(
+      ['deepseek-v4.1-flash-free', 'opencode-go/deepseek-v4.1-flash'],
+      {
+        refresh: true,
+        cacheDir: `/tmp/brick-alias-deepseek-${process.pid}`,
+        fetchImpl: async () => new Response(csv),
+      },
+    );
+
+    const expected = [0.74, 0.59, 0.57, 0.58, 0.56, 0.55];
+    expect(cards.get('deepseek-v4.1-flash-free')?.model).toBe('deepseek-v4.1-flash');
+    expect(cards.get('deepseek-v4.1-flash-free')?.skill_vector).toEqual(expected);
+    expect(cards.get('opencode-go/deepseek-v4.1-flash')?.model).toBe('deepseek-v4.1-flash');
+    expect(cards.get('opencode-go/deepseek-v4.1-flash')?.skill_vector).toEqual(expected);
+  });
+
   it('falls back to the same-tier Codex vector while the table lags 6.2', async () => {
     const csv = [
       'model,coding,creative_synthesis,instruction_following,math_reasoning,planning_agentic,world_knowledge',
