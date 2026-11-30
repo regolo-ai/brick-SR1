@@ -16,14 +16,14 @@ jobs:
     name: lint (pre-commit)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with: { python-version: "3.11" }
       - run: pip install pre-commit
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: "1.24"
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
       - run: sudo apt-get update && sudo apt-get install -y shellcheck
@@ -36,7 +36,7 @@ jobs:
     name: repo hygiene (no internal plans)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: no internal plans tracked
@@ -56,8 +56,8 @@ jobs:
     name: go test (router)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: "1.24"
           cache: true
@@ -81,8 +81,8 @@ jobs:
     name: pytest (packages/evals)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with: { python-version: "3.11" }
       - uses: astral-sh/setup-uv@v7
       - name: uv sync
@@ -98,8 +98,8 @@ jobs:
     name: npm test (apps/cli)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
           cache: "npm"
@@ -120,14 +120,14 @@ jobs:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
       BRICK_SYSTEMONE_PYTHON: ${{ github.workspace }}/.venv/bin/python
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: "1.24"
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with: { python-version: "3.11" }
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --frozen --all-packages
@@ -166,7 +166,7 @@ jobs:
           "$BRICK_SYSTEMONE_PYTHON" scripts/test_native_labels.py dist/installed/node_modules/@regoloai/brick/runtimes/linux-x64/bin/brick-runtime "$models"
       - name: Verify the Go runtime artifact
         run: file dist/runtime-linux-x64/bin/brick-runtime
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-x64-npm
           path: dist/tarballs/*-runtime-*.tgz
@@ -188,11 +188,11 @@ jobs:
             runner: macos-latest
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: "1.24"
       - run: npm ci --ignore-scripts
@@ -206,7 +206,7 @@ jobs:
           mkdir -p dist/tarballs
           npm pack "./$runtime" --pack-destination dist/tarballs
           python3 scripts/check_npm_package.py dist/tarballs/*.tgz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}-npm
           path: dist/tarballs/*.tgz
