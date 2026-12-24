@@ -55,6 +55,28 @@ describe('CSV skill-card resolver', () => {
     expect(cards.get('gpt-6.2-astra')?.model).toBe('gpt-6-astra');
   });
 
+  it('maps the OpenCode Go DeepSeek id to its 1017 checkpoint row', async () => {
+    const csv = [
+      'model,coding,creative_synthesis,instruction_following,math_reasoning,planning_agentic,world_knowledge',
+      'deepseek-v4.1-flash-1017,0.77,0.68,0.65,0.65,0.68,0.64',
+    ].join('\n');
+    const cards = await resolveSkillCards(['opencode-go/deepseek-v4.1-flash'], {
+      refresh: true,
+      cacheDir: `/tmp/brick-alias-1017-${process.pid}`,
+      fetchImpl: async () => new Response(csv),
+    });
+
+    expect(cards.get('opencode-go/deepseek-v4.1-flash')?.model).toBe('deepseek-v4.1-flash-1017');
+    expect(cards.get('opencode-go/deepseek-v4.1-flash')?.skill_vector).toEqual([0.77, 0.68, 0.65, 0.65, 0.68, 0.64]);
+
+    const free = await resolveSkillCards(['deepseek-v4.1-flash-free'], {
+      refresh: true,
+      cacheDir: `/tmp/brick-alias-free-${process.pid}`,
+      fetchImpl: async () => new Response(csv),
+    });
+    expect(free.get('deepseek-v4.1-flash-free')?.model).toBe('deepseek-v4.1-flash-1017');
+  });
+
   it('matches provider-cased ids case-insensitively', async () => {
     const csv = [
       'model,coding,creative_synthesis,instruction_following,math_reasoning,planning_agentic,world_knowledge',

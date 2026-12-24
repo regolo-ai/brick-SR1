@@ -8,6 +8,10 @@
  */
 export const SKILL_MODEL_ALIASES: Record<string, string> = {
   'qwen3.5-122b': 'qwen3.5-122b-a10b',
+  // OpenCode serves the October 17 DeepSeek V4.1 Flash checkpoint under the
+  // unversioned ids; the published table keys it by the checkpoint suffix.
+  'opencode-go/deepseek-v4.1-flash': 'deepseek-v4.1-flash-1017',
+  'deepseek-v4.1-flash-free': 'deepseek-v4.1-flash-1017',
   'glm5.2': 'glm-5.2',
   'gemma4-31b': 'gemma-4-31b',
   'mistral-small-4-119b': 'mistral-small-4',
