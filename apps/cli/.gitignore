@@ -5,3 +5,4 @@ oclif.manifest.json
 .env
 test/.tmp/
 test/random-session-report.md
+test/onboarding-report.md

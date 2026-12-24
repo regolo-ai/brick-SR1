@@ -62,6 +62,7 @@
     "dev": "node --loader ts-node/esm bin/dev.js",
     "test": "vitest run",
     "test:random": "node --loader ts-node/esm test/random.ts",
+    "test:onboarding": "node --loader ts-node/esm test/onboarding.ts",
     "lint": "tsc --noEmit",
     "prepack": "npm run build"
   },
