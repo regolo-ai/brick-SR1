@@ -19,6 +19,23 @@ const (
 	upstreamRetryWait  = 5 * time.Second
 )
 
+var errRetryableUpstream = errors.New("retryable upstream failure")
+
+func isRetryableUpstreamErr(err error) bool { return errors.Is(err, errRetryableUpstream) }
+
+func isModelFallbackStatus(code int) bool {
+	// 401/403 are deliberately absent: they indict the credential, which the
+	// next model would share, so the upstream response is forwarded unchanged.
+	switch code {
+	case http.StatusBadRequest, http.StatusNotFound,
+		http.StatusRequestTimeout, http.StatusConflict, http.StatusTooManyRequests,
+		500, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, 529:
+		return true
+	default:
+		return false
+	}
+}
+
 // openAIUsage is the token usage envelope shared by OpenAI-compatible
 // non-streaming responses and streaming SSE chunks. Only prompt/completion
 // tokens are needed for economics tracking; other usage fields are ignored.
@@ -96,6 +113,14 @@ func (s *Server) recordEconomicsUsage(model string, promptTokens, cacheCreationT
 // the response back to the client. When maskModel is non-empty, the "model"
 // field in the JSON response body is rewritten to hide the real backend model.
 func (s *Server) forwardToBackend(w http.ResponseWriter, clientReq *http.Request, result *RoutingResult, maskModel ...string) {
+	_ = s.forwardToBackendChecked(w, clientReq, result, false, maskModel...)
+}
+
+// forwardToBackendChecked is like forwardToBackend but can return a retryable
+// upstream error without writing to the client when returnRetryable is true.
+// This allows callers to fall back to another model before any response bytes
+// are committed.
+func (s *Server) forwardToBackendChecked(w http.ResponseWriter, clientReq *http.Request, result *RoutingResult, returnRetryable bool, maskModel ...string) error {
 	started := result.AcceptedAt
 	if started.IsZero() {
 		started = time.Now().UTC()
@@ -152,7 +177,7 @@ func (s *Server) forwardToBackend(w http.ResponseWriter, clientReq *http.Request
 	if err != nil {
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("failed to create upstream request: %v", err))
 		finish("failed", err, nil, nil)
-		return
+		return nil
 	}
 
 	// Set standard headers
@@ -180,8 +205,14 @@ func (s *Server) forwardToBackend(w http.ResponseWriter, clientReq *http.Request
 		logging.Warnf("Forwarding WITHOUT auth header — upstream will likely reject")
 	}
 
-	// Copy safe headers from original client request
-	for _, safeHeader := range []string{"Accept", "Accept-Encoding", "User-Agent"} {
+	// Copy safe headers from original client request. Do not forward
+	// Accept-Encoding: Go's transport handles compression and transparent
+	// decompression; forwarding it can make us read raw compressed bytes.
+	// OpenCode's gateways classify free-tier eligibility from the full session
+	// header set the client sends (session id, project, client name, affinity);
+	// forwarding only the session header makes free models fail with
+	// FreeUsageLimitError even though the same request works direct.
+	for _, safeHeader := range []string{"Accept", "User-Agent", "X-Opencode-Session", "X-Opencode-Session-Id", "X-Opencode-Parent-Session-Id", "X-Parent-Session-Id", "X-Session-Id", "X-Opencode-Project", "X-Opencode-Client", "X-Session-Affinity"} {
 		if v := clientReq.Header.Get(safeHeader); v != "" {
 			if upstreamReq.Header.Get(safeHeader) == "" {
 				upstreamReq.Header.Set(safeHeader, v)
@@ -202,21 +233,22 @@ func (s *Server) forwardToBackend(w http.ResponseWriter, clientReq *http.Request
 
 		upstreamResp, lastErr = client.Do(upstreamReq)
 		if lastErr == nil {
-			// Got a response — check for retryable HTTP status codes.
+			// Got a response — retry same upstream on transient overload/rate-limit.
 			if upstreamResp.StatusCode == http.StatusServiceUnavailable ||
 				upstreamResp.StatusCode == http.StatusGatewayTimeout ||
-				upstreamResp.StatusCode == http.StatusTooManyRequests {
+				upstreamResp.StatusCode == http.StatusTooManyRequests ||
+				upstreamResp.StatusCode == http.StatusBadGateway {
 				upstreamResp.Body.Close()
 				lastErr = fmt.Errorf("upstream returned status %d", upstreamResp.StatusCode)
 				upstreamResp = nil
 			} else {
-				break // success
+				break // got a final response
 			}
 		} else if errors.Is(lastErr, context.Canceled) {
 			// Client disconnected — no point retrying.
 			logging.Warnf("Client cancelled request, aborting upstream forward")
 			writeError(w, http.StatusBadGateway, "client cancelled request")
-			return
+			return nil
 		}
 
 		if attempt < upstreamMaxRetries {
@@ -228,14 +260,25 @@ func (s *Server) forwardToBackend(w http.ResponseWriter, clientReq *http.Request
 
 	if lastErr != nil {
 		logging.Errorf("Upstream request failed after %d attempts: %v", upstreamMaxRetries, lastErr)
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("upstream request failed after %d attempts: %v", upstreamMaxRetries, lastErr))
 		finish("failed", lastErr, nil, nil)
-		return
+		if returnRetryable {
+			return fmt.Errorf("%w: %v", errRetryableUpstream, lastErr)
+		}
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("upstream request failed after %d attempts: %v", upstreamMaxRetries, lastErr))
+		return nil
 	}
 	defer upstreamResp.Body.Close()
 
 	logging.Infof("Upstream response: status=%d content-type=%s",
 		upstreamResp.StatusCode, upstreamResp.Header.Get("Content-Type"))
+
+	// For routed requests, allow model failover on model/provider-specific failures
+	// before any bytes are written to the client.
+	if returnRetryable && isModelFallbackStatus(upstreamResp.StatusCode) {
+		b, _ := io.ReadAll(io.LimitReader(upstreamResp.Body, 4096))
+		finish("failed", fmt.Errorf("upstream returned status %d", upstreamResp.StatusCode), nil, nil)
+		return fmt.Errorf("%w: upstream returned status %d: %s", errRetryableUpstream, upstreamResp.StatusCode, strings.TrimSpace(string(b)))
+	}
 
 	// Check if this is a streaming response
 	contentType := upstreamResp.Header.Get("Content-Type")
@@ -253,6 +296,7 @@ func (s *Server) forwardToBackend(w http.ResponseWriter, clientReq *http.Request
 	} else {
 		finish("failed", fmt.Errorf("upstream returned status %d", upstreamResp.StatusCode), input, output)
 	}
+	return nil
 }
 
 // streamSSEResponse streams an SSE response from the backend to the client.

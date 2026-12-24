@@ -148,12 +148,19 @@ func (s *Server) handleBrickRequest(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			options.KeywordText = keywordText(extractOpenAILastUserText(body))
-			route, rerr := brickRouter.RouteWithOptions(r.Context(), routingText, options)
-			if rerr != nil {
-				// Inference errors never reconstruct a different routing signal.
-				writeRoutingError(w, rerr, "SystemOne routing failed")
-				return
-			} else {
+			failed := map[string]bool{}
+			for {
+				route, rerr := brickRouter.RouteWithOptions(r.Context(), routingText, routingOptionsExcluding(options, failed))
+				if rerr != nil {
+					// Inference errors never reconstruct a different routing signal.
+					writeRoutingError(w, rerr, "SystemOne routing failed")
+					return
+				}
+				if failed[route.Model] {
+					logging.Errorf("Brick2 routing returned already-failed model %s during failover", route.Model)
+					writeError(w, http.StatusBadGateway, fmt.Sprintf("upstream request failed after failover: model %s already tried", route.Model))
+					return
+				}
 				forwardBody := rewriteModelInBody(body, route.Model)
 				forwardBody = adaptClientReasoning(forwardBody, cfg, route.Model)
 				forwardBody = applyKnobEffort(forwardBody, cfg, route.Model, route.Knob)
@@ -175,8 +182,19 @@ func (s *Server) handleBrickRequest(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("x-brick-route-reason", "multimodal_passthrough")
 				logging.Infof("Brick2: multimodal passthrough model=%s reason=%s rule=%s image=%v audio=%v",
 					route.Model, route.Reason, route.MatchedRule, modality.HasImage, modality.HasAudio)
-				s.forwardToBackend(w, r, result, responseModel)
-				return
+				err := s.forwardToBackendChecked(w, r, result, true, responseModel)
+				if err == nil {
+					return
+				}
+				if !isRetryableUpstreamErr(err) || !canFallbackModel(cfg, route.Model, failed) {
+					if !isRetryableUpstreamErr(err) {
+						return
+					}
+					writeError(w, http.StatusBadGateway, err.Error())
+					return
+				}
+				failed[route.Model] = true
+				logging.Warnf("Brick: model %s failed with retryable upstream error, trying another model: %v", route.Model, err)
 			}
 		}
 	}
@@ -246,36 +264,56 @@ func (s *Server) handleBrickRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	options.KeywordText = keywordText(extractOpenAILastUserText(body))
-	route, err := brickRouter.RouteWithOptions(r.Context(), routingText, options)
-	if err != nil {
-		logging.Errorf("Brick2 routing error: %v", err)
-		writeRoutingError(w, err, "SystemOne routing failed")
-		return
+	failed := map[string]bool{}
+	for {
+		route, err := brickRouter.RouteWithOptions(r.Context(), routingText, routingOptionsExcluding(options, failed))
+		if err != nil {
+			logging.Errorf("Brick2 routing error: %v", err)
+			writeRoutingError(w, err, "SystemOne routing failed")
+			return
+		}
+		if failed[route.Model] {
+			logging.Errorf("Brick2 routing returned already-failed model %s during failover", route.Model)
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("upstream request failed after failover: model %s already tried", route.Model))
+			return
+		}
+
+		selectedModel := route.Model
+		forwardBody := adaptClientReasoning(rewriteModelInBody(preprocessResult.RewrittenBody, selectedModel), cfg, selectedModel)
+		forwardBody = applyKnobEffort(forwardBody, cfg, selectedModel, route.Knob)
+		effortStr := requestEffort(forwardBody)
+		forwardBody = adaptForRegoloAPI(forwardBody)
+
+		regoloResult := s.buildForwardResultForModel(forwardBody, cfg, selectedModel, req.Stream, apiKey)
+		latency := time.Since(routingStarted).Milliseconds()
+		regoloResult.AcceptedAt, regoloResult.Route, regoloResult.RoutingLatencyMS = acceptedAt, route, &latency
+		regoloResult.RoutingSource, regoloResult.ReasoningMode = "routed", effortStr
+		if writeDirectRoutingResult(w, regoloResult) {
+			return
+		}
+		metrics.BrickRequests.WithLabelValues("routed", selectedModel).Inc()
+
+		w.Header().Set(headers.VSRSelectedModel, selectedModel)
+		w.Header().Set("x-brick-route-reason", routeReasonHeader(route))
+		if effortStr != "" {
+			w.Header().Set("x-brick-effort", effortStr)
+		}
+		logging.Infof("Brick2 routed model=%s knob=%.2f reason=%s rule=%s", selectedModel, route.Knob, route.Reason, route.MatchedRule)
+
+		err = s.forwardToBackendChecked(w, r, regoloResult, true, responseModel)
+		if err == nil {
+			return
+		}
+		if !isRetryableUpstreamErr(err) || !canFallbackModel(cfg, selectedModel, failed) {
+			if !isRetryableUpstreamErr(err) {
+				return
+			}
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		failed[selectedModel] = true
+		logging.Warnf("Brick: model %s failed with retryable upstream error, trying another model: %v", selectedModel, err)
 	}
-
-	selectedModel := route.Model
-	forwardBody := adaptClientReasoning(rewriteModelInBody(preprocessResult.RewrittenBody, selectedModel), cfg, selectedModel)
-	forwardBody = applyKnobEffort(forwardBody, cfg, selectedModel, route.Knob)
-	effortStr := requestEffort(forwardBody)
-	forwardBody = adaptForRegoloAPI(forwardBody)
-
-	regoloResult := s.buildForwardResultForModel(forwardBody, cfg, selectedModel, req.Stream, apiKey)
-	latency := time.Since(routingStarted).Milliseconds()
-	regoloResult.AcceptedAt, regoloResult.Route, regoloResult.RoutingLatencyMS = acceptedAt, route, &latency
-	regoloResult.RoutingSource, regoloResult.ReasoningMode = "routed", effortStr
-	if writeDirectRoutingResult(w, regoloResult) {
-		return
-	}
-	metrics.BrickRequests.WithLabelValues("routed", selectedModel).Inc()
-
-	w.Header().Set(headers.VSRSelectedModel, selectedModel)
-	w.Header().Set("x-brick-route-reason", routeReasonHeader(route))
-	if effortStr != "" {
-		w.Header().Set("x-brick-effort", effortStr)
-	}
-	logging.Infof("Brick2 routed model=%s knob=%.2f reason=%s rule=%s", selectedModel, route.Knob, route.Reason, route.MatchedRule)
-
-	s.forwardToBackend(w, r, regoloResult, responseModel)
 }
 
 // multimodalPlan is the decision of whether a request can be served by native
@@ -466,6 +504,49 @@ func openAIContentText(content interface{}) string {
 // buildRegoloForwardResult creates a RoutingResult using the current user credential.
 // Legacy: forwards to the global "regoloai" provider. Kept as fallback when the
 // per-model BaseURL is not configured.
+func routingOptionsExcluding(base brickrouting.RoutingOptions, failed map[string]bool) brickrouting.RoutingOptions {
+	if len(failed) == 0 {
+		return base
+	}
+	out := base
+	ex := map[string]bool{}
+	for k, v := range base.Exclude {
+		if v {
+			ex[k] = true
+		}
+	}
+	for k, v := range failed {
+		if v {
+			ex[k] = true
+		}
+	}
+	out.Exclude = ex
+	return out
+}
+
+func canFallbackModel(cfg *config.RouterConfig, failedModel string, failed map[string]bool) bool {
+	if cfg == nil {
+		return false
+	}
+	count := 0
+	for _, m := range cfg.SkillRouter.Models {
+		name := m.Model
+		if name == "" || name == failedModel || failed[name] {
+			continue
+		}
+		// respect active models
+		if len(cfg.SkillRouter.ActiveModels) > 0 {
+			active := false
+			for _, a := range cfg.SkillRouter.ActiveModels {
+				if a == name { active = true; break }
+			}
+			if !active { continue }
+		}
+		count++
+	}
+	return count > 0
+}
+
 func (s *Server) buildRegoloForwardResult(body []byte, cfg *config.RouterConfig, isStreaming bool, modelName, clientKey string) *RoutingResult {
 	baseURL, _ := getRegoloProviderInfo(cfg)
 	key, err := cfg.ResolveUpstreamAPIKey(modelName, clientKey)
@@ -511,15 +592,20 @@ func (s *Server) buildForwardResultForModel(body []byte, cfg *config.RouterConfi
 		if err != nil {
 			return missingProviderCredentialResult(modelName)
 		}
+		// Keyless upstreams (e.g. OpenCode free inference) must not receive a
+		// credential at all: presenting an unrelated provider key there fails
+		// free-tier eligibility. Omit Authorization when no key is configured.
+		forwardHeaders := map[string]string{}
+		if key != "" {
+			forwardHeaders["Authorization"] = "Bearer " + key
+		}
 		return &RoutingResult{
 			ForwardBody:     mergedBody,
 			ForwardEndpoint: extractHost(modelCfg.BaseURL),
 			ForwardPath:     extractPath(modelCfg.BaseURL) + "/chat/completions",
-			ForwardHeaders: map[string]string{
-				"Authorization": "Bearer " + key,
-			},
-			IsStreaming: isStreaming,
-			Model:       modelName,
+			ForwardHeaders:  forwardHeaders,
+			IsStreaming:     isStreaming,
+			Model:           modelName,
 		}
 	}
 

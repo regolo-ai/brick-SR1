@@ -66,6 +66,8 @@ type ModelDistance struct {
 type RoutingOptions struct {
 	Knob       *float64
 	Candidates map[string]bool
+	// Exclude removes models from consideration (used for failover after upstream errors).
+	Exclude map[string]bool
 
 	// KeywordText is the latest user message evaluated by strict keyword rules.
 	// When nil, RouteWithOptions falls back to the routing text; callers that
@@ -187,10 +189,23 @@ func (r *Router) RouteWithOptions(ctx context.Context, text string, options Rout
 			metrics.KeywordBlocked.WithLabelValues(rule.name, "ineligible").Inc()
 			return nil, &KeywordRuleIneligibleError{Rule: rule.name, Model: rule.model}
 		}
-		metrics.KeywordRoutes.WithLabelValues(rule.name, rule.model).Inc()
-		return &Result{Model: rule.model, Knob: knob, Reason: ReasonKeyword, MatchedRule: rule.name}, nil
+		if len(options.Exclude) > 0 && options.Exclude[rule.model] {
+			metrics.KeywordBlocked.WithLabelValues(rule.name, "excluded").Inc()
+		} else {
+			metrics.KeywordRoutes.WithLabelValues(rule.name, rule.model).Inc()
+			return &Result{Model: rule.model, Knob: knob, Reason: ReasonKeyword, MatchedRule: rule.name}, nil
+		}
 	}
 	allow := intersectAllow(options.Candidates, r.activeAllow())
+	if len(options.Exclude) > 0 {
+		filtered := map[string]bool{}
+		for k, v := range allow {
+			if v && !options.Exclude[k] {
+				filtered[k] = true
+			}
+		}
+		allow = filtered
+	}
 	if !anyAllowed(r.skillCfg.Models, allow) {
 		return nil, fmt.Errorf("no eligible SystemOne candidates")
 	}

@@ -70,6 +70,14 @@ func (c *RouterConfig) ResolveExternalModelID(modelName string, endpointName str
 		return modelName
 	}
 
+	// An explicit upstream_model is provider-independent and takes precedence:
+	// it lets a pool entry carry a provider-qualified identity (e.g.
+	// "opencode-go/deepseek-v4.1-flash") while the provider receives its own
+	// model name ("deepseek-v4.1-flash").
+	if modelConfig.UpstreamModel != "" {
+		return modelConfig.UpstreamModel
+	}
+
 	// Get the endpoint type from the endpoint name
 	endpointType := ""
 	if endpoint, found := c.GetEndpointByName(endpointName); found && endpoint.Type != "" {

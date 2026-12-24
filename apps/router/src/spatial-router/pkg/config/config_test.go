@@ -493,6 +493,19 @@ default_model: "my-alias"
 				}}
 				Expect(cfg.ResolveExternalModelID("glm5.2-beta", "regolo")).To(Equal("glm5.2"))
 			})
+
+			It("prefers an explicit upstream_model over the pool identity", func() {
+				cfg := &RouterConfig{BackendModels: BackendModels{
+					ModelConfig: map[string]ModelParams{
+						"opencode-go/deepseek-v4.1-flash": {PreferredEndpoints: []string{"opencode-go"}, UpstreamModel: "deepseek-v4.1-flash"},
+					},
+					ProviderProfiles: map[string]ProviderProfile{
+						"opencode-go": {Type: "openai_compatible", BaseURL: "https://opencode.ai/inference/go/openai/v1"},
+					},
+					ProviderEndpoints: []ProviderEndpoint{{Name: "opencode-go", ProviderProfileName: "opencode-go"}},
+				}}
+				Expect(cfg.ResolveExternalModelID("opencode-go/deepseek-v4.1-flash", "opencode-go")).To(Equal("deepseek-v4.1-flash"))
+			})
 		})
 
 		Describe("OpenAI-compatible Endpoint Address Validation", func() {
